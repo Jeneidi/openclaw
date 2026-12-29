@@ -39,6 +39,7 @@ import {
   NOTHING_SAVED,
   UNVERIFIED_USER_EXCERPT,
   type RememberOutput,
+  REMEMBER_QUOTE_FILENAME,
 } from "./remember-contract.js";
 import {
   planRemember,
@@ -198,6 +199,35 @@ function acceptedMemoryRows(plan: Plan, vault: string, agent: string): Plan["mem
   }
   return rows;
 }
+
+type RememberSource = {
+  attribution: string;
+  excerpt: string | undefined;
+  claims?: Parameters<typeof planRemember>[1];
+};
+
+function rememberPlan(
+  data: Parameters<typeof planRemember>[0],
+  claims: Parameters<typeof planRemember>[1],
+  items: Parameters<typeof planRemember>[2]["items"],
+  withdrawn: Parameters<typeof planRemember>[3],
+  [primary, ...fallbacks]: [RememberSource, ...RememberSource[]],
+) {
+  const plan = ({ claims: scope = claims, ...source }: RememberSource) =>
+    planRemember(data, scope, { items, ...source }, withdrawn);
+  const others = fallbacks.map(plan);
+  return plan(primary).map((item, n) => {
+    if (item.duplicateOf) {
+      return item;
+    }
+    return others.map((other) => other[n]).find((match) => match?.duplicateOf) ?? item;
+  });
+}
+
+const citesSavedQuote = (record: Parameters<typeof planRemember>[1][number]) =>
+  (record.metadata.evidence ?? []).some(
+    (evidence) => path.posix.basename(evidence.path) === REMEMBER_QUOTE_FILENAME,
+  );
 
 export class StorageIngestion extends StorageLifecycle {
   private acceptedImport(access: VaultAccess, requestId: string) {
@@ -742,24 +772,30 @@ export class StorageIngestion extends StorageLifecycle {
       }
     }
     this.assertReadable();
-    const { plan, fingerprint, documentEvidence, attribution } = await this.run(
+    const { plan, fingerprint, documentEvidence, attribution, quotedFile } = await this.run(
       access,
       async (vault) => {
         let document;
         let sourceLabel: string;
+        let citedLines: string | undefined;
         if (typeof input.attribution === "string") {
           sourceLabel = input.attribution;
         } else {
           const { retainRememberDocument } = await import("./attachment-file.js");
-          document = await retainRememberDocument(
+          const cited = await retainRememberDocument(
             input.attribution,
             input.excerpt,
             path.join(this.config.root, scope),
             workspace,
             access.assertCurrent,
-            (chunk) => this.attach(chunk, access),
           );
-          sourceLabel = document.evidence.attribution;
+          if ("evidence" in cited) {
+            document = cited;
+            sourceLabel = cited.evidence.attribution;
+          } else {
+            sourceLabel = cited.attribution;
+            citedLines = cited.lines;
+          }
         }
         const data = await vault.scan(),
           withdrawn = this.store.withDatabase((db) =>
@@ -768,17 +804,26 @@ export class StorageIngestion extends StorageLifecycle {
         return {
           attribution: sourceLabel,
           documentEvidence: document?.evidence,
-          plan: planRemember(
+          plan: rememberPlan(
             data,
             eligible(data, withdrawn, false),
-            {
-              items: input.items,
-              attribution: sourceLabel,
-              excerpt: document ? document.passage : sourceExcerpt,
-            },
+            input.items,
             withdrawn,
+            document
+              ? [{ attribution: sourceLabel, excerpt: document.passage }]
+              : citedLines !== undefined && citedLines !== sourceExcerpt
+                ? [
+                    { attribution: sourceLabel, excerpt: citedLines },
+                    {
+                      attribution: sourceLabel,
+                      excerpt: sourceExcerpt,
+                      claims: eligible(data, withdrawn, false).filter(citesSavedQuote),
+                    },
+                  ]
+                : [{ attribution: sourceLabel, excerpt: sourceExcerpt }],
           ),
           fingerprint: data.ontology?.fingerprint,
+          quotedFile: !document && typeof input.attribution !== "string",
         };
       },
     );
@@ -797,7 +842,7 @@ export class StorageIngestion extends StorageLifecycle {
         find(requestId) ?? (!prior && legacyFlushRequestId ? find(legacyFlushRequestId) : undefined)
       );
     });
-    const filename = "excerpt.txt";
+    const filename = quotedFile ? REMEMBER_QUOTE_FILENAME : "excerpt.txt";
     const mediaType = "text/plain";
     let recovered: AttachOutput | undefined;
     if (uploadId) {
