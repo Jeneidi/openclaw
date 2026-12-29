@@ -92,7 +92,14 @@ describe("codex.accountUsage", () => {
           providers: [
             expect.objectContaining({
               provider: "openai",
-              windows: [{ label: "5h", usedPercent, resetAt: 1_800_000_000_000 }],
+              windows: [
+                {
+                  label: "5h",
+                  usedPercent,
+                  resetAt: 1_800_000_000_000,
+                  durationMs: 18_000_000,
+                },
+              ],
             }),
           ],
         }),
@@ -117,6 +124,7 @@ describe("codex.accountUsage", () => {
         ordinaryUsageAllowed: null,
         rateLimitUpsell: null,
       },
+      updatedAt: 1_799_990_000_000,
     });
     const respond = await request({ agentId: "work", profileId: "openai:alex" });
     expect(respond).toHaveBeenCalledWith(
@@ -135,6 +143,12 @@ describe("codex.accountUsage", () => {
         ],
       }),
     );
+    const [snapshot] = respond.mock.calls[0]?.[1]?.providers ?? [];
+    expect(snapshot?.updatedAt).toBe(1_799_990_000_000);
+    expect(snapshot?.windows.map((window: { durationMs?: number }) => window.durationMs)).toEqual([
+      18_000_000,
+      undefined,
+    ]);
   });
 
   it("rejects proxy launches before sending the selected account to a shared daemon", async () => {
