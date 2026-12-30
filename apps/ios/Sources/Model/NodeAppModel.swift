@@ -570,7 +570,7 @@ final class NodeAppModel {
         self.connection.operator.pausedProblem
     }
 
-    private var gatewayPreconnectProblem: (stableID: String, problem: GatewayConnectionProblem)?
+    private(set) var gatewayPreconnectProblem: (stableID: String, problem: GatewayConnectionProblem)?
     var gatewayDisplayStatusText: String {
         GatewayStatusBuilder.source(for: self.connection.node, appModel: self).statusText
     }
@@ -5239,7 +5239,7 @@ extension NodeAppModel {
                         if let nextProblem, nextProblem.needsPairingApproval || nextProblem.pauseReconnect {
                             self.applyOperatorGatewayConnectionProblem(nextProblem, route: route)
                         } else {
-                            self.apply(.failed(nextProblem ?? .unmapped(error)), to: .operator, route: route)
+                            self.apply(.failed(nextProblem ?? .operatorFailure(error)), to: .operator, route: route)
                         }
                         if talkPermissionUpgradeRequest, nextProblem?.kind == .pairingScopeUpgradeRequired {
                             self.talkMode.markTalkPermissionUpgradeRequested()
