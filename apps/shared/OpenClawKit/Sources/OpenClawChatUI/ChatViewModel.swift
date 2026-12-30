@@ -1496,7 +1496,11 @@ extension OpenClawChatViewModel {
             syncThinkingLevelOptions()
             if openChatKey == nil {
                 self.hasWholeRoster = true
-                persistSessionsToCache(organized, agentID: session.deliveryAgentID)
+                persistSessionsToCache(
+                    organized,
+                    agentID: session.deliveryAgentID,
+                    keepingOlderThan: res.hasMore == true
+                        ? res.sessions.last.map { $0.isPinned ? .infinity : $0.updatedAt ?? 0 } : nil)
             }
             self.readySessionMetadataGeneration = metadataGeneration
             self.syncSessionReactions()

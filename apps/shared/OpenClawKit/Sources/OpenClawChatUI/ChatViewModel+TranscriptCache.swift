@@ -274,13 +274,24 @@ extension OpenClawChatViewModel {
         return nil
     }
 
-    func persistSessionsToCache(_ sessions: [OpenClawChatSessionEntry], agentID: String?) {
+    func persistSessionsToCache(
+        _ sessions: [OpenClawChatSessionEntry],
+        agentID: String?,
+        keepingOlderThan oldestListed: Double? = nil)
+    {
         guard let transcriptCache else { return }
         let durableSessions = sessions.map(Self.durableSessionCacheProjection)
         let previous = pendingCacheWriteTask
         pendingCacheWriteTask = Task.detached {
             await previous?.value
-            await transcriptCache.storeSessions(durableSessions, agentID: agentID)
+            var rows = durableSessions
+            if let oldestListed {
+                let listed = Set(rows.map(\.key))
+                rows += await transcriptCache.loadSessions(agentID: agentID).filter {
+                    ($0.updatedAt ?? 0) <= oldestListed && !listed.contains($0.key)
+                }
+            }
+            await transcriptCache.storeSessions(rows, agentID: agentID)
         }
     }
 

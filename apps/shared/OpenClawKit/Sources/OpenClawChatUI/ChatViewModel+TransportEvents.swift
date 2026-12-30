@@ -510,7 +510,8 @@ extension OpenClawChatViewModel {
         if self.sidebarData == nil { self.sessions = organized }
         self.persistSessionsToCache(
             organized,
-            agentID: self.currentSessionSnapshot().deliveryAgentID)
+            agentID: self.currentSessionSnapshot().deliveryAgentID,
+            keepingOlderThan: .infinity)
         return true
     }
 

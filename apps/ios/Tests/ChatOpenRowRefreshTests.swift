@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import OpenClaw
 @testable import OpenClawChatUI
 
 @MainActor
@@ -29,6 +30,7 @@ struct ChatOpenRowRefreshTests {
                 ts: 1,
                 path: nil,
                 count: nil,
+                hasMore: matches.count > limit ?? matches.count,
                 defaults: defaults,
                 sessions: Array(matches.prefix(limit ?? matches.count)))
         }
@@ -109,10 +111,15 @@ struct ChatOpenRowRefreshTests {
         }
     }
 
-    private static func row(_ key: String, model: String, updatedAt: Double = 1) throws -> OpenClawChatSessionEntry {
+    private static func row(
+        _ key: String,
+        model: String,
+        updatedAt: Double = 1,
+        pinned: Bool = false) throws -> OpenClawChatSessionEntry
+    {
         try JSONDecoder().decode(
             OpenClawChatSessionEntry.self,
-            from: Data(#"{"key":"\#(key)","model":"\#(model)","updatedAt":\#(updatedAt)}"#.utf8))
+            from: Data(#"{"key":"\#(key)","model":"\#(model)","updatedAt":\#(updatedAt),"pinned":\#(pinned)}"#.utf8))
     }
 
     private func model(
@@ -227,6 +234,73 @@ struct ChatOpenRowRefreshTests {
         #expect(await Array(gateway.requests.dropFirst(before)) == ["50 all", "5 \(Self.open)"])
         #expect(model.currentSessionEntry()?.key == Self.open)
         #expect(model.sessions.count == 51)
+
+        try await gateway.replace(newer + (0..<5).map { try Self.row("\(Self.open)-\($0)", model: "similar") }
+            + [Self.row(Self.open, model: "atlas")])
+        let second = await gateway.requests.count
+        await model.handleTransportEvent(.reconnected)?.value
+        await model.reactionState.refreshTask?.value
+        #expect(await Array(gateway.requests.dropFirst(second)) == ["50 all", "5 \(Self.open)", "200 all"])
+        #expect(model.currentSessionEntry()?.key == Self.open)
+    }
+
+    @Test(arguments: [false, true])
+    func `a cut-off list after a new connection leaves the newest chats offline`(showsReactions: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: "offline-list")
+        let pins = try (0..<60).map {
+            try Self.row("agent:main:pin-\($0)", model: "atlas", updatedAt: 9, pinned: true)
+        }
+        let oldPins = Array(pins.prefix(10))
+        let recent = try (0..<100).map {
+            try Self.row("agent:main:recent-\($0)", model: "atlas", updatedAt: 1000 - Double($0))
+        }
+        let open = try Self.row(Self.open, model: "atlas", updatedAt: 2000)
+        let gateway = Gateway(rows: oldPins + [open] + recent)
+        let model = OpenClawChatViewModel(
+            sessionKey: Self.open,
+            transport: Transport(gateway: gateway, showsReactions: showsReactions),
+            transcriptCache: store)
+        defer { model.detachTransport() }
+        func offline() async -> Set<String> {
+            await model.pendingCacheWriteTask?.value
+            return await Set(store.loadSessions(agentID: model.currentSessionSnapshot().deliveryAgentID).map(\.key))
+        }
+        func reconnect() async {
+            await model.handleTransportEvent(.reconnected)?.value
+            await model.reactionState.refreshTask?.value
+        }
+        #expect(await model.refreshHistoryAfterRun().applied)
+        model.applyTransportHealth(true)
+        await model.reactionState.refreshTask?.value
+        await model.fetchSessions(limit: 200)
+        #expect(await offline() == Set([Self.open] + recent.prefix(49).map(\.key)))
+
+        let added = try Self.row("agent:main:added", model: "atlas", updatedAt: 1500)
+        await gateway.replace(oldPins + [open, added] + recent.dropFirst())
+        await reconnect()
+        let newest = Set([Self.open, added.key] + recent[1...48].map(\.key))
+        #expect(await offline() == newest)
+
+        try await model.handleTransportEvent(.sessionsChanged(OpenClawChatSessionsChangedEvent(
+            sessionKey: Self.open,
+            reason: "lifecycle",
+            phase: "start",
+            runId: "reply",
+            session: Self.row(Self.open, model: "atlas", updatedAt: 3000))))?.value
+        #expect(await offline() == newest)
+
+        await gateway.replace(pins + [open, added] + recent.dropFirst())
+        await reconnect()
+        #expect(await offline() == newest)
+
+        await gateway.replace([open, added])
+        await reconnect()
+        #expect(await offline() == [Self.open, added.key])
     }
 
     @Test func `similar keys that crowd out the open chat fall back to the whole list`() async throws {
