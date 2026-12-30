@@ -294,6 +294,7 @@ export async function hydrateChatHistory(
   recover: (history: RecoveredChatHistory) => void,
   recovered?: RecoveredChatHistory,
   completedRunId?: string,
+  beforeQuietRead?: ReturnType<typeof chatHistoryRequests>["historyLoad"],
 ): Promise<ObservedChatHistoryResult | undefined> {
   const requests = chatHistoryRequests(state);
   const startup = method === "chat.startup";
@@ -443,6 +444,7 @@ export async function hydrateChatHistory(
       {
         isCurrent,
         signal: read.signal,
+        once: Boolean(beforeQuietRead),
         onDispatch: inputSnapshot.issue,
         canReusePendingInputs: () =>
           !getChatPendingInputs(state)?.ownOnly && !requests.ownInputLookup?.current(),
@@ -517,7 +519,7 @@ export async function hydrateChatHistory(
     if (startup && !inputRunIds.length && requests.initialHistory?.isCurrent()) {
       inputRunIds = readChatInputRunIds(state);
     }
-    let cursor = readChatHistoryCursor(state);
+    let cursor = beforeQuietRead ? undefined : readChatHistoryCursor(state);
     const localReset = requests.windowReset?.isCurrent() ? requests.windowReset : undefined;
     resetOwner = state.chatHistoryCursor ?? localReset;
     const receipt = resetOwner ?? retry;
@@ -575,7 +577,7 @@ export async function hydrateChatHistory(
         }
       }
     }
-    if (isHistoryCursor(response) && response.kind === "reset") {
+    if (!beforeQuietRead && isHistoryCursor(response) && response.kind === "reset") {
       delete requests.sendTarget;
       beforeReset ??= beforeCursorRead ?? atRead;
       rememberRead();
@@ -590,12 +592,22 @@ export async function hydrateChatHistory(
     if (isHistoryCursor(response) && response.kind === "reset") {
       throw new Error("chat history page request returned a cursor reset");
     }
+    const info = response.sessionInfo;
+    const active = info && isSessionRunStateActive(info);
+    if (
+      beforeQuietRead &&
+      (requests.localTurn?.lastActivity !== Infinity ||
+        ((active || info?.hasActiveRun) && !info?.activeRunIds?.length))
+    ) {
+      setChatHistoryLoad(state, beforeQuietRead);
+      return undefined;
+    }
     const runResponse = response;
     const run = runResponse.inFlightRun;
     const physical = historySessionId(runResponse);
     if (
       run ||
-      (runResponse.sessionInfo && isSessionRunStateActive(runResponse.sessionInfo)) ||
+      active ||
       (physical !== state.currentSessionId &&
         (physical !== null || !isHistoryCursor(runResponse))) ||
       (!state.chatDisplayedLeafEntryId &&
@@ -638,6 +650,7 @@ export async function hydrateChatHistory(
     }
     if (
       beforeReset &&
+      !beforeQuietRead &&
       !isHistoryCursor(response) &&
       !requests.windowReset?.isCurrent() &&
       heldSession &&

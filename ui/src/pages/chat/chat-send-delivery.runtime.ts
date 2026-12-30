@@ -368,6 +368,8 @@ export async function sendPreparedChatQueueItem(
       }
 
       const sendTiming = getControlUiSendTiming(runId);
+      const historyRequests = chatHistoryRequests(host);
+      let turn: typeof historyRequests.localTurn;
       try {
         if (options?.canDispatch && !options.canDispatch()) {
           if (!setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) {
@@ -391,6 +393,27 @@ export async function sendPreparedChatQueueItem(
         const steering = prepared.queueMode === "steer" && isVisible() && hasDirectSessionRun(host);
         const joinsSessionRun = (steering || waitingForInjection) && !host.chatRunId;
         const request = routingSessionKey === undefined ? requestStoredChatSend : requestChatSend;
+        const { currentSessionId, sessions } = host;
+        const startsTurn =
+          isVisible() && !host.chatRunId && !prepared.queueMode && !prepared.intent;
+        if (
+          startsTurn &&
+          !sendingItem.offlineTarget &&
+          !ownsRetry &&
+          !(currentSessionId && host.reconnectResumeSessionId === currentSessionId)
+        ) {
+          turn = historyRequests.localTurn = {
+            runId,
+            acknowledged: false,
+            deferred: false,
+            lastActivity: requestStartedAtMs,
+            current: () =>
+              requestConnectionIsCurrent() &&
+              isVisible() &&
+              host.sessions === sessions &&
+              host.currentSessionId === currentSessionId,
+          };
+        }
         const ack = await request(host, {
           message,
           workContext: prepared.workContext,
@@ -411,7 +434,9 @@ export async function sendPreparedChatQueueItem(
             : {}),
           retryLifecycleRevision: sendingItem.retryLifecycleRevision,
           settingsPrepared,
-          ...(sendingItem.offlineTarget ? { expectedSessionId: sendingItem.sessionId } : {}),
+          ...(sendingItem.offlineTarget || sendingItem.queueMode === "interrupt"
+            ? { expectedSessionId: sendingItem.sessionId }
+            : {}),
           ...(sendingItem.sessionId ? { sessionId: sendingItem.sessionId } : {}),
           ...(prepared.intent ? { intent: prepared.intent, sessionId: prepared.sessionId } : {}),
           ...(prepared.queueMode ? { queueMode: prepared.queueMode } : {}),
@@ -497,6 +522,12 @@ export async function sendPreparedChatQueueItem(
           return "failed";
         }
         const completed = ack.status === "ok";
+        if (turn && completed && historyRequests.localTurn === turn) {
+          delete historyRequests.localTurn;
+        } else if (turn) {
+          turn.runId = ack.runId;
+          turn.acknowledged = true;
+        }
         if (!completed && isVisible()) {
           if ((!host.chatRunId && !joinsSessionRun) || prepared.queueMode === "interrupt") {
             adoptStartedChatRun(host, ack.runId, startedAt);
@@ -728,6 +759,13 @@ export async function sendPreparedChatQueueItem(
         return failureResult;
       } finally {
         finishSending();
+        const active = turn?.acknowledged && host.chatRunId === turn.runId;
+        if (turn && !active && historyRequests.localTurn === turn) {
+          delete historyRequests.localTurn;
+          if (turn.deferred && turn.current()) {
+            void loadChatHistory(host, { reconcileBeforeSend: true, deferBranches: true });
+          }
+        }
       }
     },
     checkRetry,

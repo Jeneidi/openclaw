@@ -129,6 +129,7 @@ export function GroupedMessage(props: {
         fallback={
           <Show when={!state().empty}>
             {(_visible) => {
+              const renderContents = () => <BubbleContents {...props} state={state} />;
               const entryRef = messageElements?.forKey(initialMessageKey);
               const bindEntry = elementRef((element) => {
                 entryRef?.(element);
@@ -169,12 +170,7 @@ export function GroupedMessage(props: {
                               ))
                           }
                         >
-                          <BubbleContents
-                            state={state}
-                            messageKey={props.messageKey}
-                            options={props.options}
-                            onOpenSidebar={props.onOpenSidebar}
-                          />
+                          {renderContents()}
                         </ForwardedDescriptionDisclosure>
                       </Match>
                       <Match when={state().voiceTranscript}>
@@ -182,12 +178,7 @@ export function GroupedMessage(props: {
                           label={t("chat.messages.voiceTranscript")}
                           open={props.options.searchResult}
                         >
-                          <BubbleContents
-                            state={state}
-                            messageKey={props.messageKey}
-                            options={props.options}
-                            onOpenSidebar={props.onOpenSidebar}
-                          />
+                          {renderContents()}
                         </ChatBubbleActivity>
                       </Match>
                       <Match when={state().onlyToolCards}>
@@ -197,21 +188,9 @@ export function GroupedMessage(props: {
                         />
                       </Match>
                       <Match when={state().isStandaloneToolMessage}>
-                        <ToolMessage
-                          {...props}
-                          state={state}
-                          renderContents={() => <BubbleContents {...props} state={state} />}
-                        />
+                        <ToolMessage {...props} state={state} renderContents={renderContents} />
                       </Match>
-                      <Match when={true}>
-                        {}
-                        <BubbleContents
-                          state={state}
-                          messageKey={props.messageKey}
-                          options={props.options}
-                          onOpenSidebar={props.onOpenSidebar}
-                        />
-                      </Match>
+                      <Match when={true}>{renderContents()}</Match>
                     </Switch>
                     <Show
                       when={

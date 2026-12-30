@@ -98,6 +98,13 @@ export type ChatRefreshSendTarget = {
 };
 
 type ChatHistoryPaneRequests = {
+  localTurn?: {
+    runId: string;
+    acknowledged: boolean;
+    lastActivity: number;
+    deferred: boolean;
+    current: () => boolean;
+  };
   recallInvalidated?: true;
   delayedAck?: { runId: string; sessionId: string; connectionEpoch: number; readAfter: number };
   windowReset?: { isCurrent: () => boolean };
@@ -161,6 +168,20 @@ export function chatHistoryRequests(owner: object): ChatHistoryPaneRequests {
     chatHistoryPaneRequests.set(owner, requests);
   }
   return requests;
+}
+
+export function localHistoryTurn(state: ChatState, action?: "defer") {
+  const requests = chatHistoryRequests(state);
+  const turn = requests.localTurn;
+  const id = state.chatRunId ?? (turn?.acknowledged ? null : turn?.runId);
+  if (turn && (!turn.current() || id !== turn.runId)) {
+    delete requests.localTurn;
+    return undefined;
+  }
+  if (turn && action) {
+    turn.deferred = true;
+  }
+  return turn;
 }
 
 export function shouldRequestCompactOpening(state: ChatState, hasCompactReceipt = false): boolean {
@@ -347,7 +368,9 @@ export function ownsChatInputHistory(state: ChatState): boolean {
 }
 
 export function invalidateChatInputHistory(state: ChatState, replaceTranscript = true) {
-  chatHistoryRequests(state).recallInvalidated = true;
+  const requests = chatHistoryRequests(state);
+  delete requests.localTurn;
+  requests.recallInvalidated = true;
   if (replaceTranscript) {
     delete state.chatLocalInputHistoryBySession?.[state.sessionKey];
   }

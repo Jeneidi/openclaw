@@ -28,6 +28,8 @@ import { readChatHistoryCursor, readChatHistoryState } from "./session-message-c
 
 type LoadChatHistoryOptions = {
   completedRun?: () => string | undefined;
+  deferredRunId?: string;
+  quiet?: boolean;
   deferBranches?: boolean;
   supersedeInFlight?: boolean | "append";
   fresh?: boolean;
@@ -122,7 +124,9 @@ export async function loadChatHistory(
       history?.stateRevision,
     ]);
   const requestKey = historyKey(deltaCursor, readChatHistoryState(state, deltaCursor));
-  const run = opts.supersedeInFlight && projectedPrompts.get(previous)?.item.sendRunId;
+  const run =
+    opts.supersedeInFlight &&
+    (opts.deferredRunId ?? projectedPrompts.get(previous)?.item.sendRunId);
   const defer = run && !requests.historyRead && opts.completedRun?.() === run;
   if (defer) {
     const end = (): undefined => void pendingHistoryReads.delete(state);
@@ -221,6 +225,7 @@ export async function loadChatHistory(
     (recovered) => void loadChatHistory(state, { deferBranches: true, recovered }),
     opts.recovered,
     opts.completedRun?.(),
+    opts.quiet ? previous : undefined,
   ).then((result) => {
     const current = requests.historyLoad;
     if (current.phase === "in-flight" && current.request === promise) {

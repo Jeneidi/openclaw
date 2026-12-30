@@ -79,11 +79,13 @@ async function fixture() {
   const request = vi.fn<GatewayRequestHandler>((_method, params) =>
     asOptionalRecord(params)?.cursor ? delta(idle) : page(),
   );
+  const list = vi.fn<GatewayRequestHandler>((_method, params) =>
+    sessionsResult(asOptionalRecord(params)?.spawnedBy ? [] : [idle], 100),
+  );
   const mounted = createMountedPanes([idle], "main", undefined, {
     "chat.history": request,
     "chat.startup": request,
-    "sessions.list": (_method, params) =>
-      sessionsResult(asOptionalRecord(params)?.spawnedBy ? [] : [idle], 100),
+    "sessions.list": list,
   });
   await mounted.sessions.refresh({ agentId: "main", force: true });
   const pane = mounted.mount(idle.key);
@@ -95,6 +97,7 @@ async function fixture() {
     ...mounted,
     state,
     request,
+    list,
     arm() {
       const issued = createDeferred<Parameters<GatewayRequestHandler>>();
       const response = createDeferred<ChatHistoryResponse>();
@@ -149,6 +152,29 @@ async function fixture() {
     },
   };
 }
+
+it("renders incoming messages in order while the session list refresh is stalled", async () => {
+  await h.refresh();
+  const response = createDeferred<ReturnType<typeof sessionsResult>>();
+  h.list.mockClear().mockReturnValueOnce(response.promise);
+  const refreshing = h.sessions.refresh({ agentId: "main", force: true });
+  try {
+    await vi.waitFor(() => expect(h.list).toHaveBeenCalled());
+    for (const content of ["First delivery", "Second delivery"]) {
+      h.emitGatewayEvent("chat", {
+        sessionKey: idle.key,
+        runId: "inject-" + content,
+        state: "final",
+        seq: 0,
+        message: { role: "assistant", content },
+      });
+    }
+    await vi.waitFor(() => expect(h.pane.textContent).toMatch(/First delivery.*Second delivery/s));
+  } finally {
+    response.resolve(sessionsResult([idle], 200));
+    await refreshing;
+  }
+});
 
 it.each(["previous-terminal", "identity-less"] as const)(
   "preserves a newer live run when an older %s cursor snapshot arrives",

@@ -46,6 +46,7 @@ import {
 import {
   getChatRefreshSendTarget,
   isInitialChatHistoryUnavailable,
+  localHistoryTurn,
   setChatError,
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -670,6 +671,22 @@ async function submitChat(
         : (opts.followUpMode ??
           host.chatFollowUpMode ??
           normalizeChatFollowUpModeOverride(host.settings?.chatFollowUpMode));
+    const interrupt = !connectionBound && !recoveryRunId && followUpMode === "interrupt";
+    const turn = interrupt ? localHistoryTurn(host) : undefined;
+    let targetSessionId = refreshTarget?.history.sessionId;
+    if (turn?.deferred) {
+      const refreshed = await loadChatHistory(host, { reconcileBeforeSend: true });
+      if (!refreshed || !submitGuardOptions.isCurrent()) {
+        return false;
+      }
+      const { currentSessionId, chatRunId } = host;
+      if (currentSessionId !== submittedSessionId || (chatRunId && chatRunId !== turn.runId)) {
+        setChatError(host, t("chat.sendErrors.activeLeafChanged"));
+        return false;
+      }
+      targetSessionId = submittedSessionId;
+      expectedLeafEntryId = resolveDisplayedLeafEntryId(host);
+    }
     const allowFollowUpDuringRun =
       !intent &&
       followUpMode !== "queue" &&
@@ -709,7 +726,7 @@ async function submitChat(
       refreshSessions: Boolean(intent) || isChatResetCommand(message),
       sendAttempts: 0,
       sendRunId,
-      ...(refreshTarget?.history.sessionId ? { sessionId: refreshTarget.history.sessionId } : {}),
+      ...(targetSessionId ? { sessionId: targetSessionId } : {}),
       ...(supersededFailureRunId ? { supersededFailureRunId } : {}),
       ...(activeRunQueueMode ? { queueMode: activeRunQueueMode } : {}),
       ...(intent

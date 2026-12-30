@@ -1,7 +1,11 @@
 import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
 import type { ApplicationContext } from "../../app/context.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { chatHistoryRequests, getChatHistoryLoadState } from "./chat-history-state.ts";
+import {
+  chatHistoryRequests,
+  getChatHistoryLoadState,
+  localHistoryTurn,
+} from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
@@ -28,6 +32,14 @@ export async function checkQuietRunHistory(
   const load = getChatHistoryLoadState(state);
   if (load.phase !== "committed" && !(load.phase === "failed" && load.retryable)) {
     probe.observation = undefined;
+    return;
+  }
+  const turn = localHistoryTurn(state);
+  if (turn) {
+    if (turn.acknowledged && performance.now() - turn.lastActivity >= 90_000) {
+      turn.lastActivity = Infinity;
+      void loadChatHistory(state, { deferBranches: true, reconcileBeforeSend: true, quiet: true });
+    }
     return;
   }
   const { chatRunId: runId, chatRunStartup: startup } = state;
@@ -83,6 +95,7 @@ export async function checkQuietRunHistory(
     result?.session?.activeRunIds?.includes(runId) ||
     !isCurrent() ||
     !ownsConnection() ||
+    localHistoryTurn(state) ||
     state.sessionKey !== sessionKey ||
     state.currentSessionId !== currentSessionId ||
     state.chatDisplayedLeafEntryId !== chatDisplayedLeafEntryId ||

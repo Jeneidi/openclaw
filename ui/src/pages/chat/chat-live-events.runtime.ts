@@ -23,6 +23,7 @@ import {
   readInjectedChatMessageId,
   type ChatEventPayload,
 } from "./chat-gateway.ts";
+import { localHistoryTurn } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
 import {
@@ -186,6 +187,7 @@ function applyPageGatewayEvent(
   event: GatewayEventFrame,
   isPresented: ChatPanePresentation,
 ): void {
+  const local = localHistoryTurn(state);
   if (event.event === "chat") {
     // SAFETY: Gateway chat payload; its reducer checks run/session identity and normalizes content.
     const incoming = event.payload as ChatEventPayload | undefined;
@@ -201,6 +203,11 @@ function applyPageGatewayEvent(
             incoming &&
             uiConversationMatches(state, state.sessionKey, incoming.sessionKey, incoming.agentId),
           );
+          if (local && sessionMatches && !asNullableRecord(incoming)?.isHeartbeat) {
+            if (!isAssistantHeartbeatAckForDisplay(incoming?.message)) {
+              local.lastActivity = performance.now();
+            }
+          }
           const payload =
             incoming?.state === "final" && sessionMatches
               ? separateBoundedNotice(state, incoming)
@@ -275,12 +282,19 @@ function applyPageGatewayEvent(
             shouldRecoverMissingTerminal &&
             recoveryRunId &&
             claimTerminalRecovery(state, recoveryRunId);
-          if (recoverMissing || hasPendingSessionMessageReload(state, payload)) {
+          const ended = local?.acknowledged && local.runId === matchingRunId && !state.chatRunId;
+          if (
+            ((ended && local.deferred) ||
+              recoverMissing ||
+              hasPendingSessionMessageReload(state, payload)) &&
+            !localHistoryTurn(state, "defer")
+          ) {
             state.pendingSessionMessageReloadSessionKey = null;
             const deferBranches = !isPresented();
             const { currentSessionId, chatRunLifecycleGeneration } = state;
             void loadChatHistory(state, {
               deferBranches,
+              deferredRunId: ended ? local.runId : undefined,
               reconcileBeforeSend: true,
               supersedeInFlight: Boolean(recoverMissing || completedRunId),
               completedRun: completedRunId
@@ -383,6 +397,17 @@ function applyPageGatewayEvent(
   if (event.event === "agent" || event.event === "session.tool") {
     // SAFETY: AgentEvent streams; the reducer checks session, sequence, and stream-specific data.
     const payload = event.payload as AgentEventPayload | undefined;
+    if (
+      local &&
+      payload &&
+      !payload.isHeartbeat &&
+      payload.stream !== "heartbeat" &&
+      (payload.sessionKey
+        ? uiConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId)
+        : payload.runId === local.runId)
+    ) {
+      local.lastActivity = performance.now();
+    }
     if (
       payload?.stream === "notice" &&
       payload.data.phase === "chat_error" &&

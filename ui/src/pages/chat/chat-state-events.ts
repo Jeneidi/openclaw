@@ -18,6 +18,7 @@ import {
   getAcceptedChatHistorySession,
   getChatHistoryLoadState,
   invalidateChatInputHistory,
+  localHistoryTurn,
 } from "./chat-history-state.ts";
 import { projectedPrompts, receivedTails, submittedChatLeaves } from "./chat-history-stream.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -72,7 +73,11 @@ function refreshChatEventHistory(
   presented: boolean,
   supersedeInFlight?: true | "append",
   reconcileBeforeSend = true,
+  immediate?: "sharing" | "compact",
 ): void {
+  if (!immediate && localHistoryTurn(state, "defer")) {
+    return;
+  }
   void loadChatHistory(state, {
     deferBranches: !presented,
     supersedeInFlight,
@@ -126,6 +131,9 @@ function finishSessionMessageRunReconcile(
   }
   if (cleared) {
     clearPendingQueueItemsForRun(state, runId ?? undefined);
+  }
+  if (localHistoryTurn(state, "defer")) {
+    return true;
   }
   void loadChatHistory(state, {
     deferBranches: !presentation(),
@@ -359,7 +367,7 @@ function handleSessionsChangedEvent(
     (sharingRole === "member" || sharingRole === "viewer") &&
     (matchesChat || !source.sessionKey)
   ) {
-    refreshChatEventHistory(state, presented, true);
+    refreshChatEventHistory(state, presented, true, true, "sharing");
   }
   const resetsSession = source?.reason === "reset" || source?.phase === "reset";
   const resetsSelectedSession = matchesChat && resetsSession;
@@ -413,7 +421,7 @@ function handleSessionsChangedEvent(
     return true;
   }
   if (matchesChat && source?.reason === "compact") {
-    refreshChatEventHistory(state, presented);
+    refreshChatEventHistory(state, presented, undefined, true, "compact");
     return true;
   }
   if (
